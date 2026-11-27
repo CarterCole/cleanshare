@@ -1,0 +1,99 @@
+# Push a tag like v1.0 to publish a release: CleanShare-<version>.zip on the
+# GitHub release, and the Homebrew cask in the tap, so that
+#
+#   brew install --cask cartercole/tap/cleanshare
+#
+# installs it. Homebrew downloads the zip without credentials, so the release
+# has to be on a public repository. The tag has to match MARKETING_VERSION in
+# project.yml.
+#
+# Needs the organisation secret HOMEBREW_TAP_DEPLOY_KEY: the private half of an
+# SSH deploy key with write access to CarterCole/homebrew-tap, and nothing else.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Check the tag matches project.yml
+        run: |
+          version=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, but project.yml says $version"; exit 1; }
+
+      - name: Rule fixtures
+        run: make test
+
+  build:
+    needs: test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Build and zip CleanShare.app
+        run: |
+          brew install xcodegen
+          packaging/build-mac.sh "${GITHUB_REF_NAME#v}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: CleanShare
+          path: dist/release/*.zip
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist/release
+          merge-multiple: true
+
+      - name: Checksum and the Homebrew cask
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          zip=dist/release/CleanShare-$version.zip
+          packaging/homebrew/cask.sh "$version" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" "$zip" \
+            > dist/release/cleanshare.rb
+          (cd dist/release && shasum -a 256 "CleanShare-$version.zip" > checksums.txt)
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "CleanShare $GITHUB_REF_NAME" --generate-notes \
+            dist/release/CleanShare-*.zip dist/release/checksums.txt
+
+      - name: Update the Homebrew tap
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          TAP: CarterCole/homebrew-tap
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/tap_key
+          chmod 600 ~/.ssh/tap_key
+          gh api meta --jq '.ssh_keys[]' | sed 's/^/github.com /' >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/tap_key -o IdentitiesOnly=yes"
+          git clone --depth 1 "git@github.com:$TAP.git" tap
+          mkdir -p tap/Casks
+          cp dist/release/cleanshare.rb tap/Casks/cleanshare.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/cleanshare.rb
+          git commit -m "cleanshare ${GITHUB_REF_NAME#v}"
+          git push

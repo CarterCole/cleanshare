@@ -4,3 +4,4 @@ build/
 CleanShare.xcodeproj/
 xcuserdata/
 .DS_Store
+dist/
