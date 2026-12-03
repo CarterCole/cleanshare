@@ -1,3 +1,5 @@
+![CLEANSHARE](.github/banner.png)
+
 # CleanShare
 
 Strips share/tracking junk from links the moment you copy them.
